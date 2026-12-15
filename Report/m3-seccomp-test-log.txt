@@ -1,0 +1,31 @@
+== 1. filter loaded, daemon still serves clients ==
+Uid:	995	995	995	995
+Gid:	995	995	995	995
+Groups:	 
+NoNewPrivs:	1
+Seccomp:	2
+PASS  Seccomp: 2 (filter mode)
+PASS  NoNewPrivs: 1
+PASS  echo round trip after the filter (HELLO|WORLD|)
+PASS  daemon still running after overlong line and a 2nd client
+
+== 2. seccomp only (--no-privdrop --no-mac): every probe must die with SIGSYS ==
+PASS  read_shadow -> killed by SIGSYS
+PASS  write_passwd -> killed by SIGSYS
+PASS  exec_sh -> killed by SIGSYS
+PASS  fork_child -> killed by SIGSYS
+PASS  raw_socket -> killed by SIGSYS
+PASS  udp_socket -> killed by SIGSYS
+PASS  unix_socket -> killed by SIGSYS
+PASS  regain_root -> killed by SIGSYS
+PASS  ptrace_self -> killed by SIGSYS
+PASS  mount_tmpfs -> killed by SIGSYS
+
+== 3. control, no seccomp (--no-seccomp --no-mac): the unprivileged account alone does not stop these ==
+   (raw_socket and mount_tmpfs are left out: without root the kernel refuses them anyway)
+PASS  exec_sh -> ALLOWED without seccomp (filter is what blocks it)
+PASS  fork_child -> ALLOWED without seccomp (filter is what blocks it)
+PASS  udp_socket -> ALLOWED without seccomp (filter is what blocks it)
+PASS  unix_socket -> ALLOWED without seccomp (filter is what blocks it)
+
+RESULT: 18 passed, 0 failed
