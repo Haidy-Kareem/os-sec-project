@@ -6,8 +6,7 @@ set -u
 BIN="${1:-./confined_d}"
 PORT="${TEST_PORT:-9100}"
 
-# Extra flags for the daemon. Before M2, M3 and M4 land, the real confine()
-# cannot succeed, so as a normal user the tests run with all three layers off.
+
 # In the VM, as root, run them with no flags: DAEMON_FLAGS= ./protocol-tests.sh
 if [ "${DAEMON_FLAGS+set}" != "set" ]; then
     if [ "$(id -u)" -ne 0 ]; then
