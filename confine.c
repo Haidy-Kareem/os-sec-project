@@ -3,7 +3,9 @@
 #include <pwd.h>
 #include <unistd.h>
 #include <linux/capability.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <seccomp.h>
 /* #include <sys/apparmor.h>  // AppArmor option: link with -lapparmor */
@@ -86,14 +88,51 @@ static void set_no_new_privs(void)
     if (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1) die_msg("NO_NEW_PRIVS did not stick");
 }
 
+/* ------------------------------------------------------------------ */
+/* M3: seccomp filter (startup step 7)                                 */
+/* ------------------------------------------------------------------ */
+
+/* Adds one rule and aborts if libseccomp refuses it. */
+#define ALLOW(ctx, nr, ...)                                                  \
+    do {                                                                     \
+        if (seccomp_rule_add((ctx), SCMP_ACT_ALLOW, (nr), __VA_ARGS__) != 0) \
+            die_msg("seccomp_rule_add failed for " #nr);                     \
+    } while (0)
+
+/* Step 7. Default action: SCMP_ACT_KILL_PROCESS. A forbidden call is not
+ * "handled": the process is killed with SIGSYS, so injected code cannot
+ * ignore an EPERM and carry on, and the test harness (harness/run_tests.c)
+ * reads a SIGSYS death as BLOCKED. Every allowed syscall is justified in
+ * syscalls.md. Runs after NO_NEW_PRIVS (step 6) and after the drop is
+ * verified, so no setuid-family call has to be allowed. */
 static void install_seccomp(void)
 {
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS);
     if (!ctx) die("seccomp_init");
 
-    /* TODO(student): seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(x), 0)
-     * for each syscall the daemon needs AFTER confinement. Justify each
-     * one in syscalls.md. */
+    /* Client loop (serve / handle_client). Arguments are pinned to exactly
+     * what confined_d.c passes, so an injected call with other values dies.
+     * accept4(lfd, NULL, NULL, SOCK_CLOEXEC): no peer address is wanted. */
+    ALLOW(ctx, SCMP_SYS(accept4), 3,
+          SCMP_A1(SCMP_CMP_EQ, 0),
+          SCMP_A2(SCMP_CMP_EQ, 0),
+          SCMP_A3(SCMP_CMP_EQ, SOCK_CLOEXEC));
+    /* read(): never more than the 512-byte chunk buffer, and never stdin. */
+    ALLOW(ctx, SCMP_SYS(read), 2,
+          SCMP_A0(SCMP_CMP_GE, 3),
+          SCMP_A2(SCMP_CMP_LE, 512));
+    /* write(): client sockets and the stderr log (fd 2); never stdin/stdout. */
+    ALLOW(ctx, SCMP_SYS(write), 1, SCMP_A0(SCMP_CMP_GE, 2));
+    ALLOW(ctx, SCMP_SYS(close), 1, SCMP_A0(SCMP_CMP_GE, 3));
+
+    /* Heap growth for malloc/stdio. Memory may never become executable:
+     * PROT_EXEC is refused, so shellcode cannot be placed in a new mapping. */
+    ALLOW(ctx, SCMP_SYS(brk), 0);
+    ALLOW(ctx, SCMP_SYS(munmap), 0);
+    ALLOW(ctx, SCMP_SYS(mmap), 1, SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, 0));
+
+    /* Termination (exit(), _exit(), die()). */
+    ALLOW(ctx, SCMP_SYS(exit_group), 0);
 
     if (seccomp_load(ctx) != 0) die("seccomp_load");
     seccomp_release(ctx);
