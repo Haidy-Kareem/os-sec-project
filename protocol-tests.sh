@@ -90,7 +90,8 @@ for v in abc 0 99999 -1 " 9000" 9000x; do
     if "$BIN" -p "$v" >/dev/null 2>/tmp/port.err; then bad "-p '$v' was accepted"; else ok "-p '$v' rejected: $(head -1 /tmp/port.err)"; fi
 done
 # -p with a valid value really listens there
-"$BIN" -p 9111 >/dev/null 2>/tmp/p9111.err & P9111=$!
+# shellcheck disable=SC2086
+"$BIN" -p 9111 $DAEMON_FLAGS >/dev/null 2>/tmp/p9111.err & P9111=$!
 sleep 0.4
 if ss -ltn 2>/dev/null | grep -q "127.0.0.1:9111"; then ok "-p 9111 listens on 9111"; else bad "-p 9111 did not listen"; fi
 kill "$P9111" 2>/dev/null; wait "$P9111" 2>/dev/null
