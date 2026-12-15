@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # M1 protocol tests for confined_d.
-# Usage: ./protocol-tests.sh [path-to-confined_d]   (default: ./confined_d)
+# Usage (from the repo root): bash tests/protocol-tests.sh [path-to-confined_d]   (default: ./confined_d)
 # Needs: bash, python3. Runs on a port above 1024 so no root is required.
 set -u
 BIN="${1:-./confined_d}"
 PORT="${TEST_PORT:-9100}"
 
 
-# In the VM, as root, run them with no flags: DAEMON_FLAGS= ./protocol-tests.sh
+# In the VM, as root, run them with no flags: DAEMON_FLAGS= bash tests/protocol-tests.sh
 if [ "${DAEMON_FLAGS+set}" != "set" ]; then
     if [ "$(id -u)" -ne 0 ]; then
         DAEMON_FLAGS="--no-privdrop --no-seccomp --no-mac"
