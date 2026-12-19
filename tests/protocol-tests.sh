@@ -101,7 +101,10 @@ done
 # shellcheck disable=SC2086
 "$BIN" -p 9111 $DAEMON_FLAGS >/dev/null 2>/tmp/p9111.err & P9111=$!
 sleep 0.4
-if ss -ltn 2>/dev/null | grep -q "127.0.0.1:9111"; then ok "-p 9111 listens on 9111"; else bad "-p 9111 did not listen"; fi
+# ss may be missing (minimal VM): fall back to a real connect().
+if ss -ltn 2>/dev/null | grep -q "127.0.0.1:9111" || \
+   python3 -c 'import socket; socket.create_connection(("127.0.0.1", 9111), 1).close()' 2>/dev/null
+then ok "-p 9111 listens on 9111"; else bad "-p 9111 did not listen"; fi
 kill "$P9111" 2>/dev/null; wait "$P9111" 2>/dev/null
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
