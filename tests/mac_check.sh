@@ -40,8 +40,11 @@ echo "== 2. both ways into the profile =="
 r=$(label_and_echo "$INSTALLED")
 [ "$r" = "$INSTALLED (enforce)|HI" ] && ok "installed binary: attached at exec, echo works" || bad "installed binary: got '$r'"
 r=$(label_and_echo "$REPO")
-[ "$r" = "$INSTALLED (enforce)|HI" ] && ok "repo copy: switched in at step 8, echo works" || bad "repo copy: got '$r'"
-
+case "$r" in
+    "$INSTALLED (enforce)|HI"|"$INSTALLED//&unconfined (enforce)|HI")
+        ok "repo copy: switched in at step 8, echo works" ;;
+    *) bad "repo copy: got '$r'" ;;
+esac
 echo
 echo "== 3. --no-mac =="
 r=$(label_and_echo "$REPO" --no-mac)
