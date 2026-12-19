@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
 #include <unistd.h>
@@ -8,7 +9,6 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <seccomp.h>
-/* #include <sys/apparmor.h>  // AppArmor option: link with -lapparmor */
 #include "common.h"
 #include "confine.h"
 
@@ -138,19 +138,96 @@ static void install_seccomp(void)
     seccomp_release(ctx);
 }
 
-static void enter_mac(void)
+/* ------------------------------------------------------------------ */
+/* M4: MAC confinement (startup steps 3 and 8)                         */
+/* ------------------------------------------------------------------ */
+
+/* Name of the AppArmor profile in policy/usr.local.bin.confined_d. */
+#define MAC_PROFILE "/usr/local/bin/confined_d"
+
+/* Before we switch into the profile ourselves, make sure it is loaded and in
+ * enforce mode. The switch would happily put us into a complain-mode profile,
+ * which only logs and blocks nothing, and the label would still look
+ * confined. The kernel lists every loaded profile with its mode in this file.
+ * We are still root and before seccomp here, so stdio is fine. */
+static void check_profile_enforced(void)
 {
-    /* TODO(student): AppArmor: aa_change_profile("confined_d") or rely on
-     * an attached profile and verify /proc/self/attr/current.
-     * SELinux: setcon("confined_d_t") from libselinux.
-     * Abort if the label is still unconfined. */
+    FILE *f = fopen("/sys/kernel/security/apparmor/profiles", "re");
+    if (f == NULL) die("open /sys/kernel/security/apparmor/profiles");
+    char line[512];
+    bool found = false;
+    while (!found && fgets(line, sizeof line, f) != NULL)
+        found = strcmp(line, MAC_PROFILE " (enforce)\n") == 0;
+    if (fclose(f) != 0) die("close /sys/kernel/security/apparmor/profiles");
+    if (!found)
+        die_msg("MAC: " MAC_PROFILE " is not loaded in enforce mode (run: sudo make load-profile)");
 }
 
-/* Required startup order (steps 4-8; steps 1-3 and 9 live in main()). */
+/* Step 3. Reads our AppArmor label while still root (after setuid() the
+ * /proc/self files belong to root and the profile's "owner" rule would no
+ * longer match). Returns true if the kernel already attached the profile at
+ * exec, which happens when the installed /usr/local/bin/confined_d is run,
+ * and false if we are unconfined (e.g. ./confined_d run by the harness). */
+static bool mac_attached(void)
+{
+    char label[256];
+    int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) die("open /proc/self/attr/current");
+    ssize_t n = read(fd, label, sizeof label - 1);
+    if (n < 0) die("read /proc/self/attr/current");
+    if (close(fd) != 0) die("close /proc/self/attr/current");
+    label[n] = '\0';
+    label[strcspn(label, "\n")] = '\0';
+
+    if (strcmp(label, MAC_PROFILE " (enforce)") == 0) return true;
+    if (strcmp(label, "unconfined") == 0) {
+        check_profile_enforced();       /* we switch into it at step 8 */
+        return false;
+    }
+    fprintf(stderr, "confined_d: MAC label is \"%s\"\n", label);
+    die_msg("MAC: wrong profile, or not in enforce mode (run aa-enforce)");
+}
+
+/* Only when the profile is not attached. Opened after the drop and
+ * NO_NEW_PRIVS, because the kernel only accepts a write to attr/current from
+ * the same credentials that opened it, and before seccomp (step 7), because
+ * the filter has no open/openat. */
+static int open_mac_switch(void)
+{
+    int fd = open("/proc/self/attr/current", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) die("open /proc/self/attr/current for writing");
+    return fd;
+}
+
+/* Step 8. If the profile was attached at exec there is nothing left to do.
+ * Otherwise switch into it now, the same thing aa_change_profile() does.
+ * That library call is not used because it opens /proc/self/attr itself,
+ * which the seccomp filter would kill. Writing to the descriptor opened
+ * earlier only needs write() and close(), which are already allowed. */
+static void enter_mac(int switch_fd)
+{
+    if (switch_fd >= 0) {
+        static const char cmd[] = "changeprofile " MAC_PROFILE;
+        if (write(switch_fd, cmd, sizeof cmd - 1) != (ssize_t)(sizeof cmd - 1))
+            die("MAC: changeprofile " MAC_PROFILE " (is the profile loaded?)");
+        if (close(switch_fd) != 0) die("close /proc/self/attr/current");
+    }
+    fprintf(stderr, "confined_d: MAC label %s (enforce)\n", MAC_PROFILE);
+}
+
+/* Required startup order (steps 3-8; steps 1-2 and 9 live in main()).
+ * --no-mac skips every MAC part: reading the label, the switch and the
+ * check. It cannot remove a profile the kernel attached at exec, so a run
+ * with no MAC at all must use the uninstalled ./confined_d. */
 void confine(const struct confine_opts *o)
 {
-    if (!o->no_privdrop) drop_privileges(o->user);   /* 4 drop, 5 verify */
-    set_no_new_privs();                              /* 6 always, even with --no-privdrop */
-    if (!o->no_seccomp) install_seccomp();           /* 7 */
-    if (!o->no_mac) enter_mac();                     /* 8 */
+    bool attached = false;
+    int switch_fd = -1;
+    if (!o->no_mac) attached = mac_attached();                  /* 3 */
+
+    if (!o->no_privdrop) drop_privileges(o->user);              /* 4 drop, 5 verify */
+    set_no_new_privs();                                         /* 6 always, even with --no-privdrop */
+    if (!o->no_mac && !attached) switch_fd = open_mac_switch(); /* still before the filter */
+    if (!o->no_seccomp) install_seccomp();                      /* 7 */
+    if (!o->no_mac) enter_mac(switch_fd);                       /* 8 */
 }

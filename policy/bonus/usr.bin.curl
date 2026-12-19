@@ -1,0 +1,74 @@
+# AppArmor profile for curl (M4 bonus: a profile for another program).
+#
+# Why curl: it is the opposite of confined_d. confined_d is a tiny server that
+# never opens a file after startup, so its profile can deny almost everything.
+# curl is a client that talks to arbitrary hosts, resolves names, reads CA
+# certificates and writes what it downloads, so this profile has to allow far
+# more, and the work is in choosing what to leave out.
+#
+# Load (in complain mode first, see policy/README.md, "Bonus profile"):
+#   sudo apparmor_parser -r policy/bonus/usr.bin.curl
+# This file is NOT installed or loaded by `make install` or `make test`.
+
+abi <abi/3.0>,
+
+#include <tunables/global>
+
+/usr/bin/curl {
+  #include <abstractions/base>
+  # DNS, /etc/hosts, nsswitch, resolv.conf. This is also what grants UDP
+  # (DNS queries) and the netlink socket the resolver uses; confined_d denies
+  # both because it never resolves a name.
+  #include <abstractions/nameservice>
+  # CA bundle, so HTTPS certificates can be verified.
+  #include <abstractions/ssl_certs>
+  #include <abstractions/openssl>
+  # /dev/tty, for curl's password prompt (-u user with no password).
+  #include <abstractions/consoles>
+
+  # ---- Capabilities ------------------------------------------------------
+  # None, with a literal deny. Unlike confined_d, curl never drops privileges
+  # itself and never binds a low port, so there is no exception to make.
+  # The deny also wins over "capability net_bind_service", which the nis
+  # abstraction (pulled in by nameservice) would otherwise grant.
+  deny capability,
+
+  # ---- Execution ---------------------------------------------------------
+  # curl never starts another program: no ix/px/ux/cx rules, and this deny
+  # keeps an include from adding one.
+  audit deny /** x,
+  /usr/bin/curl mr,
+
+  # ---- Network -----------------------------------------------------------
+  # curl is a client, so outbound TCP, IPv4 and IPv6. (confined_d allows IPv4
+  # only, and only for its own listener.)
+  network inet stream,
+  network inet6 stream,
+  # No raw or packet sockets. The domain is named on purpose: a bare
+  # "network raw" would also match the netlink socket (type raw) that
+  # DNS lookups need, and a deny always beats the allow in nameservice.
+  audit deny network inet raw,
+  audit deny network inet6 raw,
+  audit deny network packet,
+
+  # ---- Files -------------------------------------------------------------
+  # Config files curl reads on its own.
+  owner @{HOME}/.curlrc r,
+  owner @{HOME}/.config/curlrc r,
+
+  # Downloads go to ~/Downloads and nowhere else (-o, -O, -T and -d @file
+  # all need a file under it). A file in the current directory is not
+  # allowed, which is the price of keeping curl away from the rest of $HOME.
+  owner @{HOME}/Downloads/ r,
+  owner @{HOME}/Downloads/** rw,
+
+  # Credentials that a malicious URL or a bad option must never reach, e.g.
+  # "curl file:///home/user/.ssh/id_rsa" or "-d @file" with a secret.
+  audit deny @{HOME}/.ssh/** rwklm,
+  audit deny @{HOME}/.gnupg/** rwklm,
+  audit deny @{HOME}/.aws/** rwklm,
+  audit deny @{HOME}/.netrc rwklm,
+  audit deny /etc/shadow rw,
+  audit deny /etc/gshadow rw,
+  audit deny /etc/passwd w,
+}

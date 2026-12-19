@@ -1,0 +1,101 @@
+# AppArmor profile for confined_d (M4, startup step 8).
+#
+# The daemon gets this profile in one of two ways:
+#  - Installed binary: the profile is attached by path, so the kernel puts
+#    /usr/local/bin/confined_d under it the moment it is executed. The daemon
+#    is then confined while it is still root (steps 1-7), which is why two
+#    capabilities have to stay allowed below.
+#  - Any other copy (e.g. ./confined_d run by the harness): enter_mac()
+#    switches into this profile itself at step 8 ("changeprofile").
+# Install and load with `sudo make install`, or by hand:
+#   sudo cp policy/usr.local.bin.confined_d /etc/apparmor.d/
+#   sudo apparmor_parser -r /etc/apparmor.d/usr.local.bin.confined_d
+#
+# Mode: enforce. There is no flags=(complain), so apparmor_parser loads it
+# in enforce mode. Check with `sudo aa-status`: /usr/local/bin/confined_d
+# must be listed under "profiles are in enforce mode". If someone switched
+# it to complain while debugging, put it back with:
+#   sudo aa-enforce /etc/apparmor.d/usr.local.bin.confined_d
+#
+# AppArmor denies anything a profile does not allow. The deny rules below
+# repeat the important cases on purpose, so they win over any allow rule
+# pulled in by an abstraction and so the intent is obvious to a reader.
+# A plain "deny" is silent, so they are "audit deny": every attempt shows up
+# in the kernel log (dmesg | grep confined_d). If the daemon is ever taken
+# over, a try at /etc/shadow is exactly what we want to see in the logs.
+
+abi <abi/3.0>,
+
+#include <tunables/global>
+
+/usr/local/bin/confined_d {
+  # Dynamic loader, libc, libseccomp, /dev/null and similar basics.
+  #include <abstractions/base>
+
+  # ---- Capabilities ------------------------------------------------------
+  # Every capability not listed here is denied (no blanket "capability,").
+  # "deny capability," is not used because deny always wins and would also
+  # block the two exceptions, so the privilege drop could never happen.
+
+  # Exception 1: setgroups(0, NULL) and setgid(gid) in drop_privileges()
+  # run as root under this profile and need CAP_SETGID.
+  capability setgid,
+
+  # Exception 2: setuid(uid) in drop_privileges() needs CAP_SETUID. After
+  # the drop the process has no capabilities left, so neither exception
+  # can be used again (verify_privdrop() checks setuid(0) now fails).
+  capability setuid,
+
+  # ---- Execution ---------------------------------------------------------
+  # The daemon never starts another program. There are no ix/px/ux/cx
+  # rules, and this deny makes sure nothing can add one through an include.
+  audit deny /** x,
+
+  # ---- Files -------------------------------------------------------------
+  # getpwnam("confd") reads these while still root, before the drop.
+  /etc/nsswitch.conf r,
+  /etc/passwd r,
+  /etc/group r,
+
+  # enter_mac() reads its own label at step 3, while still root (so "owner"
+  # matches) and before seccomp, which has no open/openat.
+  owner @{PROC}/@{pid}/attr/current r,
+
+  # Password hashes: no read, no write.
+  audit deny /etc/shadow rw,
+  audit deny /etc/gshadow rw,
+
+  # Account database: reading is needed above, writing never is.
+  audit deny /etc/passwd w,
+
+  # User data and root's home: nothing at all.
+  audit deny /home/** rwlk,
+  audit deny /root/** rwlk,
+
+  # ---- Network -----------------------------------------------------------
+  # The only socket the daemon ever has is its TCP listener on 127.0.0.1
+  # (make_listener: socket, setsockopt, bind, listen; then accept4 in serve).
+  # AppArmor 3.0 (Ubuntu 22.04) cannot limit a network rule to single
+  # operations such as bind/accept, so this allows IPv4 TCP as a whole.
+  # The seccomp filter narrows it: after confinement only accept4 is left,
+  # so no new socket, connect or second bind can happen.
+  network inet stream,
+
+  # Raw sockets would allow sniffing and spoofing packets.
+  audit deny network raw,
+  # UDP would let injected code send data out with no connection, e.g. DNS
+  # exfiltration. The daemon never needs it.
+  audit deny network inet dgram,
+  # Unix sockets would let it talk to local services (dbus, systemd).
+  audit deny network unix,
+
+  # Mount, every other file, and signals or ptrace aimed at other programs
+  # are denied because no rule allows them (and those are logged too).
+  #
+  # One thing this profile can NOT stop: ptrace(PTRACE_TRACEME), where the
+  # daemon asks its own parent to trace it. The parent (a shell, sudo or the
+  # harness) is unconfined, and AppArmor skips the check when the tracer is
+  # unconfined, so even "deny ptrace (tracedby)" does not help. Only seccomp
+  # blocks it (the ptrace_self probe). fork() is the other such case:
+  # AppArmor has no rule type for it at all.
+}

@@ -46,12 +46,21 @@ client() {  # client <python-body>
 import socket, sys
 port=int(sys.argv[1]); mode=sys.argv[2]
 s=socket.socket(); s.settimeout(3); s.connect(("127.0.0.1", port))
+# TCP is a byte stream: one recv() may return only part of the reply, so
+# keep reading until we have the number of lines we expect (or EOF).
+def recv_lines(n):
+    data=b""
+    while data.count(b"\n") < n:
+        d=s.recv(4096)
+        if not d: break
+        data+=d
+    return data
 if mode=="roundtrip":
-    s.sendall(b"hello\n"); print(repr(s.recv(4096)))
+    s.sendall(b"hello\n"); print(repr(recv_lines(1)))
 elif mode=="multi":
-    s.sendall(b"alpha\nbeta\n"); print(repr(s.recv(4096)))
+    s.sendall(b"alpha\nbeta\n"); print(repr(recv_lines(2)))
 elif mode=="exact1024":
-    s.sendall(b"x"*1024+b"\n"); d=s.recv(4096); print(len(d), d.endswith(b"\n"))
+    s.sendall(b"x"*1024+b"\n"); d=recv_lines(1); print(len(d), d.endswith(b"\n"))
 elif mode=="overlong":
     s.sendall(b"y"*2000)
     try: print(repr(s.recv(4096)))

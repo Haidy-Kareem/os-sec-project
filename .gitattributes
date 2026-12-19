@@ -1,0 +1,7 @@
+# Shell scripts, the Makefile and the AppArmor profile break with CRLF
+# (apparmor_parser gives a syntax error), so always check out LF, also on
+# Windows with core.autocrlf=true.
+* text=auto eol=lf
+*.pdf binary
+*.zip binary
+*.docx binary
